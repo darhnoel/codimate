@@ -8,6 +8,10 @@ description: Create runnable Codimate examples in Python from user prompts, with
 > **No music unless asked.** Leave music out of every video unless the user explicitly
 > asks for it: render silent, or with narration only where this skill uses a voice. Any
 > music, score or soundtrack this skill describes applies only once music was requested.
+>
+> **No preview index unless asked.** Render with `index=False`, so no `<name>.index.bin`
+> is written beside the video. Pass `index=True` (or leave Codimate's default) only when
+> the user explicitly wants to open the film in the Previewer.
 
 Turn a prompt into a runnable Codimate explainer.
 
