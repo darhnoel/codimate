@@ -35,8 +35,8 @@ class Film:
                 raise RuntimeError(self.error)
 
     def _stamp(self):
-        # Any .py beside the script, so an edit to a helper module counts.
-        return max(p.stat().st_mtime for p in self.path.parent.glob("*.py"))
+        # Any .py beside the script or below it, so an edit to a helper module counts.
+        return max(p.stat().st_mtime for p in self.path.parent.rglob("*.py"))
 
     def _build(self):
         import traceback
