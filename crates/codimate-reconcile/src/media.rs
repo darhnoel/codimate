@@ -51,9 +51,22 @@ pub fn formula_glyphs(latex: &str) -> Result<Arc<Vec<Path>>> {
     // Centre on the block's own bounding box. `GlyphBlock` reports width and
     // height but keeps the glyphs at their absolute page coordinates, so the
     // origin has to be recovered here.
+    //
+    // A formula with `\phantom{..}` is one piece of a larger one: it is centred
+    // on the box of the whole formula, its hidden parts drawn, so the pieces of
+    // one equation drawn at the same point line up exactly (and a piece can
+    // move between equations, as in Manim). Typst's `hide` keeps the layout,
+    // so both typesettings share page coordinates.
+    let frame: Vec<Path> = if latex.contains("\\phantom") {
+        codimate_math::formula(&latex.replace("\\phantom", ""), Color::WHITE)
+            .map(|whole| whole.glyphs.iter().map(|g| g.resolve(0.0).path).collect())
+            .unwrap_or_else(|_| paths.clone())
+    } else {
+        paths.clone()
+    };
     let (mut min_x, mut min_y) = (f32::MAX, f32::MAX);
     let (mut max_x, mut max_y) = (f32::MIN, f32::MIN);
-    for path in &paths {
+    for path in &frame {
         if let Some((x0, y0, x1, y1)) = path.bounding_box() {
             min_x = min_x.min(x0);
             min_y = min_y.min(y0);
@@ -61,7 +74,7 @@ pub fn formula_glyphs(latex: &str) -> Result<Arc<Vec<Path>>> {
             max_y = max_y.max(y1);
         }
     }
-    if min_x > max_x {
+    if min_x > max_x || paths.is_empty() {
         return Err(Error(format!("{latex:?} typeset to nothing visible")));
     }
     let (cx, cy) = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
@@ -491,4 +504,42 @@ pub fn formula_size(latex: &str, size: f32) -> Result<(f32, f32)> {
     // The cache holds glyphs centred and in em units, so scaling by `size` is
     // the same arithmetic the renderer does.
     Ok(((x1 - x0) * size, (y1 - y0) * size))
+}
+
+#[cfg(test)]
+mod phantom_tests {
+    use super::formula_glyphs;
+    use codimate_core::Path;
+
+    fn bounds(paths: &[Path]) -> (f32, f32, f32, f32) {
+        let (mut a, mut b, mut c, mut d) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in paths {
+            if let Some((x0, y0, x1, y1)) = p.bounding_box() {
+                a = a.min(x0);
+                b = b.min(y0);
+                c = c.max(x1);
+                d = d.max(y1);
+            }
+        }
+        (a, b, c, d)
+    }
+
+    /// The two halves of an equation, each with the other half hidden, land
+    /// exactly where they sit in the whole equation drawn at the same point.
+    #[test]
+    fn phantom_pieces_line_up_with_the_whole() {
+        if std::process::Command::new("typst").arg("--version").output().is_err() {
+            eprintln!("skipping: typst not installed");
+            return;
+        }
+        let whole = formula_glyphs(r"P(k) = \binom{n}{k} p^k").unwrap();
+        let left = formula_glyphs(r"P(k) = \phantom{\binom{n}{k} p^k}").unwrap();
+        let right = formula_glyphs(r"\phantom{P(k) = }\binom{n}{k} p^k").unwrap();
+        let (w, l, r) = (bounds(&whole), bounds(&left), bounds(&right));
+        let near = |x: f32, y: f32| (x - y).abs() < 1e-3;
+        assert!(near(l.0, w.0), "left piece starts where the whole does");
+        assert!(near(r.2, w.2), "right piece ends where the whole does");
+        assert!(l.2 < r.0 + 1e-3, "the pieces do not overlap");
+        assert!(near(l.1.min(r.1), w.1) && near(l.3.max(r.3), w.3));
+    }
 }

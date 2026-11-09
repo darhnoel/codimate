@@ -53,6 +53,7 @@ mod tests {
             r"\frac{QK^{T}}{\sqrt{d_k}}",
             r"\mathbf{W}",
             r"a \! b",
+            r"a + \phantom{b}",
             r"\begin{bmatrix} a & b \\ c & d \end{bmatrix}",
         ] {
             let block =

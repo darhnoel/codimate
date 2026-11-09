@@ -39,6 +39,7 @@ const MITEX_PRELUDE: &str = r#"
 #let mitexsqrt(..args) = if args.pos().len() == 1 { math.sqrt(..args) } else { math.root(..args) }
 #let mitexmathbf(x) = math.bold(math.upright(x))
 #let negthinspace = h(-(3/18) * 1em)
+#let phantom(body) = hide(body)
 #let bmatrix(..args) = math.mat(delim: "[", ..args)
 #let pmatrix(..args) = math.mat(delim: "(", ..args)
 #let vmatrix(..args) = math.mat(delim: "|", ..args)
