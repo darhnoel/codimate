@@ -21,16 +21,8 @@ impl Playable for Explanation {
     }
 
     fn resolve(&self, t: f32) -> ConcreteScene {
-        let seconds = t.clamp(0.0, 1.0) * self.total;
-
-        for (start, duration, scene) in &self.segments {
-            if seconds < start + duration {
-                return scene.resolve(((seconds - start) / duration).clamp(0.0, 1.0));
-            }
-        }
-
-        match self.segments.last() {
-            Some((_, _, scene)) => scene.resolve(1.0),
+        match crate::timeline::sample(&self.segments, self.total, t) {
+            Some((scene, local_t)) => scene.resolve(local_t),
             None => ConcreteScene { children: vec![] },
         }
     }
@@ -40,7 +32,8 @@ impl Playable for Explanation {
 ///
 /// `scenes` is one longer than `durations`: the opening Scene, then one per
 /// event. Zero-length segments are dropped rather than producing an empty time
-/// interval.
+/// interval. A duration that is negative or not finite is refused, and so is a
+/// positive one too small to move the clock on from where it stands.
 ///
 /// This is the whole surface a frontend needs. Everything else in this crate
 /// is how it is done.
@@ -58,6 +51,12 @@ pub fn explanation(
             durations.len(),
             durations.len() + 1
         )));
+    }
+
+    for (i, &duration) in durations.iter().enumerate() {
+        if !duration.is_finite() || duration < 0.0 {
+            return Err(Error(format!("invalid duration at event {i}: {duration}")));
+        }
     }
 
     for shape in scenes.iter().flatten() {
@@ -99,8 +98,13 @@ pub fn explanation(
             viewport,
         )?;
         if *duration > 0.0 {
+            let end = crate::timeline::checked_end(cursor, *duration).ok_or_else(|| {
+                Error(format!(
+                    "duration at event {i} cannot advance timeline: {duration}"
+                ))
+            })?;
             segments.push((cursor, *duration, build_segment(&prev, &next, rules)?));
-            cursor += duration;
+            cursor = end;
         }
         prev = next;
     }

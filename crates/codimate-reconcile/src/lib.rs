@@ -53,5 +53,7 @@ mod explanation;
 
 pub use explanation::*;
 
+mod timeline;
+
 #[cfg(test)]
 mod tests;
