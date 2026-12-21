@@ -528,7 +528,11 @@ mod phantom_tests {
     /// exactly where they sit in the whole equation drawn at the same point.
     #[test]
     fn phantom_pieces_line_up_with_the_whole() {
-        if std::process::Command::new("typst").arg("--version").output().is_err() {
+        if std::process::Command::new("typst")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
             eprintln!("skipping: typst not installed");
             return;
         }
