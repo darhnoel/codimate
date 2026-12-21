@@ -517,16 +517,28 @@ fn rotate_around(point: Vec2, pivot: Vec2, degrees: f32) -> Vec2 {
 }
 
 /// One segment's Scene: every Item that exists in `before` or `after`, tweened.
+///
+/// Each Item is drawn once, so a Scene that names one twice is refused.
 pub fn build_segment(before: &[Shape], after: &[Shape], rules: &[Rule]) -> Result<Scene> {
-    let by_item = |s: &[Shape]| -> HashMap<String, Shape> {
-        s.iter().map(|sh| (sh.item.clone(), sh.clone())).collect()
+    let by_item = |s: &[Shape]| -> Result<HashMap<String, Shape>> {
+        let mut items = HashMap::new();
+        for sh in s {
+            if items.insert(sh.item.clone(), sh.clone()).is_some() {
+                return Err(Error(format!("duplicate item {:?} in scene", sh.item)));
+            }
+        }
+        Ok(items)
     };
-    let (b, a) = (by_item(before), by_item(after));
+    let (b, a) = (by_item(before)?, by_item(after)?);
 
-    // Draw order: layer, then Item — stable and independent of dict ordering.
-    let mut items: Vec<&Shape> = after.iter().chain(before.iter()).collect();
+    // One representative per identity. A surviving item uses its destination
+    // layer, while an exiting item retains its source layer. Sort only after
+    // choosing representatives so a layer change cannot split a duplicate.
+    let mut items: Vec<&Shape> = after
+        .iter()
+        .chain(before.iter().filter(|sh| !a.contains_key(&sh.item)))
+        .collect();
     items.sort_by(|x, y| (x.layer, &x.item).cmp(&(y.layer, &y.item)));
-    items.dedup_by(|x, y| x.item == y.item);
 
     let changing: Vec<(&Shape, bool)> = items
         .iter()

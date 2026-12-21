@@ -679,3 +679,99 @@ fn the_overlay_stays_where_it_was_put() {
         "the camera resized the title"
     );
 }
+
+fn proof_circle(item: &str, layer: i32, x: f32) -> Shape {
+    Shape {
+        item: item.into(),
+        kind: "circle".into(),
+        x,
+        r: 10.0,
+        color: "white".into(),
+        opacity: 1.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        layer,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn one_item_is_drawn_once_even_when_its_layer_changes() {
+    let before = [proof_circle("a", 0, 10.0), proof_circle("b", 1, 20.0)];
+    let after = [proof_circle("a", 2, 30.0), proof_circle("b", 1, 40.0)];
+    let scene = build_segment(&before, &after, &[]).unwrap();
+    assert_eq!(scene.resolve(0.5).children.len(), 2);
+    let reverse = build_segment(
+        &[before[1].clone(), before[0].clone()],
+        &[after[1].clone(), after[0].clone()],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(scene.resolve(0.5), reverse.resolve(0.5));
+}
+
+#[test]
+fn explanation_rejects_invalid_or_unrepresentable_durations() {
+    for durations in [
+        [1.0, f32::NAN],
+        [1.0, f32::INFINITY],
+        [1.0, -1.0],
+        [f32::MAX, f32::MAX],
+        [1.0, f32::MIN_POSITIVE],
+    ] {
+        assert!(
+            explanation(
+                vec![vec![], vec![], vec![]],
+                &[],
+                &[],
+                &durations,
+                (100.0, 100.0)
+            )
+            .is_err(),
+            "accepted {durations:?}"
+        );
+    }
+}
+
+#[test]
+fn explanation_seek_order_does_not_change_concrete_scene() {
+    let film = explanation(
+        vec![
+            vec![proof_circle("a", 0, 10.0)],
+            vec![proof_circle("a", 0, 30.0), proof_circle("b", 1, 40.0)],
+            vec![proof_circle("a", 2, 50.0)],
+        ],
+        &[],
+        &[],
+        &[1.0, 2.0],
+        (100.0, 100.0),
+    )
+    .unwrap();
+    let times = [0.0, 0.1, 1.0 / 3.0, 0.5, 0.9, 1.0];
+    let expected: Vec<_> = times.iter().map(|&t| film.resolve(t)).collect();
+    for index in [5, 0, 3, 2, 4, 1, 3, 5, 0] {
+        assert_eq!(film.resolve(times[index]), expected[index]);
+    }
+}
+
+#[test]
+fn duplicate_identity_is_rejected_in_either_scene() {
+    let a = proof_circle("a", 0, 10.0);
+    let duplicate = [a.clone(), proof_circle("a", 1, 20.0)];
+    assert!(build_segment(&duplicate, &[], &[]).is_err());
+    assert!(build_segment(&[], &duplicate, &[]).is_err());
+}
+
+#[test]
+fn zero_duration_still_advances_the_authored_scene() {
+    let scenes = vec![
+        vec![proof_circle("a", 0, 10.0)],
+        vec![proof_circle("a", 0, 20.0)],
+        vec![proof_circle("a", 0, 30.0)],
+    ];
+    let film = explanation(scenes.clone(), &[], &[], &[0.0, 1.0], (100.0, 100.0)).unwrap();
+    let segment = build_segment(&scenes[1], &scenes[2], &[]).unwrap();
+    assert_eq!(film.duration(), 1.0);
+    assert_eq!(film.resolve(0.0), segment.resolve(0.0));
+    assert_eq!(film.resolve(1.0), segment.resolve(1.0));
+}
