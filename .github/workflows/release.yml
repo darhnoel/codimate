@@ -80,7 +80,8 @@ jobs:
     # failure lands on someone's first run. Install the built artifact on a
     # clean machine and render something.
     needs: [wheels]
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest is now 26.04, which has no Python 3.9 to install.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
