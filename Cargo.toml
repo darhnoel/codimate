@@ -16,3 +16,9 @@ members = [
 
 [workspace.package]
 license = "MIT"
+
+[profile.release]
+# Left on, Cargo has rust-objcopy take the debug information out of the engine.
+# The one in Rust 1.96 (LLVM 22) can leave the names 4 bytes off a multiple of
+# 8, and macOS 27 then refuses the file: "mis-aligned LINKEDIT string pool".
+strip = false
