@@ -10,6 +10,7 @@
 //! same [`Renderer`] seam. Everything is re-exported flat.
 
 pub mod command;
+mod picture;
 pub mod raster;
 
 pub use command::*;
