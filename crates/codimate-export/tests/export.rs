@@ -211,6 +211,25 @@ fn a_finished_mp4_has_its_index_at_the_front_and_leaves_no_partial_file() {
 }
 
 #[test]
+fn a_finished_mp4_says_how_its_colours_are_stored() {
+    let playable = animation("demo", 0.5, scene().node(circle().radius(5.0)));
+    let config = ExportConfig::new(10.0, Viewport::new(32.0, 20.0));
+    let path = temp("colours.mp4");
+
+    match codimate_export::export_mp4(&playable, &config, &path) {
+        Ok(()) => {}
+        Err(codimate_export::ExportError::EncoderNotFound) => return,
+        Err(other) => panic!("unexpected export error: {other}"),
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+
+    // Primaries, transfer and matrix, each 1: BT.709.
+    let label = b"colrnclx\0\x01\0\x01\0\x01";
+    assert!(bytes.windows(label.len()).any(|w| w == label));
+}
+
+#[test]
 fn a_failed_render_keeps_the_previous_video_and_leaves_no_partial_file() {
     let playable = animation("demo", 0.5, scene().node(circle().radius(5.0)));
     let config = ExportConfig::new(10.0, Viewport::new(32.0, 20.0));
