@@ -1,7 +1,7 @@
 use crate::{sample_render_frame, ExportConfig, ExportError, FrameTimes};
 use codimate_animation::Playable;
 use codimate_layout::Viewport;
-use codimate_render::{rasterize, rasterize_scaled, Bitmap, RenderFrame};
+use codimate_render::{rasterize, Backdrop, Bitmap, RenderFrame};
 use rayon::prelude::*;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -177,7 +177,8 @@ fn write_frames(
     // This is sound for the reason the whole engine is built on: `f(t) -> Scene`
     // is pure (ADR 0008, Invariant 1), so no frame can observe another. The only
     // state any of them share is the formula glyph cache, which is already a
-    // Mutex, and the font registry, which is immutable.
+    // Mutex, the font registry, which is immutable, and the backdrop, which
+    // changes how fast a frame is painted and not one pixel of it.
     //
     // Work is taken a batch at a time rather than all at once. Holding every
     // bitmap would be `frames * width * height * 4` — for a two-minute 1080p
@@ -188,6 +189,7 @@ fn write_frames(
     const BATCH: usize = 8;
 
     let mut times = FrameTimes::new(playable.duration(), config.fps);
+    let backdrop = Backdrop::new();
 
     // ffmpeg takes a batch about as slowly as one is drawn, so it is handed
     // over from another thread while the next is drawn.
@@ -209,11 +211,7 @@ fn write_frames(
                 .par_iter()
                 .map(|at| {
                     let frame = sample_render_frame(playable, config, *at);
-                    if pixel_scale > 1.0 {
-                        rasterize_scaled(&frame, pixel_scale)
-                    } else {
-                        rasterize(&frame)
-                    }
+                    backdrop.rasterize(frame, pixel_scale)
                 })
                 .collect();
             // The writer has stopped, and says why below.
