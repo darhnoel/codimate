@@ -50,6 +50,9 @@ impl Reach {
 struct Row {
     number: usize,
     colours: Vec<[f32; 4]>,
+    /// From the first pixel with anything in it to the last. A table in front
+    /// of a scene is a picture as large as the frame, and mostly empty.
+    seen: std::ops::Range<usize>,
 }
 
 impl Row {
@@ -59,7 +62,17 @@ impl Row {
         }
         self.number = number;
         let bytes = &source[number * width * 4..(number + 1) * width * 4];
-        for (colour, pixel) in self.colours.iter_mut().zip(bytes.chunks_exact(4)) {
+        let full = |pixel: &[u8]| pixel != [0; 4];
+        let first = bytes.chunks_exact(4).position(full).unwrap_or(width);
+        let last = bytes
+            .chunks_exact(4)
+            .rposition(full)
+            .map_or(first, |i| i + 1);
+        // The row that was here before is wiped, so what is outside is empty.
+        self.colours[self.seen.clone()].fill([0.0; 4]);
+        self.seen = first..last;
+        let pixels = bytes[first * 4..last * 4].chunks_exact(4);
+        for (colour, pixel) in self.colours[first..last].iter_mut().zip(pixels) {
             for (c, p) in colour.iter_mut().zip(pixel) {
                 *c = f32::from(*p) * (1.0 / 255.0);
             }
@@ -70,6 +83,7 @@ impl Row {
 /// Rounds a number from 0 to 1 to a byte, a half to the even one, as the
 /// processors `tiny_skia` runs on do.
 #[inline(always)]
+#[allow(clippy::manual_clamp)] // Held as `tiny_skia` holds it, a lowest then a highest.
 fn byte(v: f32) -> u8 {
     // Added to this, a small number leaves its whole part in the low bits.
     const WHOLE: f32 = 12_582_912.0;
@@ -109,6 +123,7 @@ pub(crate) fn draw_straight(
     let empty = || Row {
         number: usize::MAX,
         colours: vec![[0.0; 4]; wide],
+        seen: 0..0,
     };
     let (mut above, mut below) = (empty(), empty());
     let opacity = opacity.clamp(0.0, 1.0);
@@ -120,9 +135,17 @@ pub(crate) fn draw_straight(
         }
         above.read(rows[0], picture.data(), wide);
         below.read(rows[1], picture.data(), wide);
-        let start = ((lines.first + j) * width as usize + columns.first) * 4;
-        let line = &mut out[start..start + columns.from.len() * 4];
-        for (pixel, (cols, across)) in line.chunks_exact_mut(4).zip(&columns.from) {
+        // Nothing painted over a pixel leaves it as it is.
+        let first = above.seen.start.min(below.seen.start);
+        let last = above.seen.end.max(below.seen.end);
+        let low = columns.from.partition_point(|(cols, _)| cols[1] < first);
+        let high = columns.from.partition_point(|(cols, _)| cols[0] < last);
+        if low >= high {
+            continue;
+        }
+        let start = ((lines.first + j) * width as usize + columns.first + low) * 4;
+        let line = &mut out[start..start + (high - low) * 4];
+        for (pixel, (cols, across)) in line.chunks_exact_mut(4).zip(&columns.from[low..high]) {
             let corners = [
                 (&above.colours[cols[0]], across[0] * down[0]),
                 (&above.colours[cols[1]], across[1] * down[0]),
@@ -185,8 +208,14 @@ mod tests {
         let (w, h) = (1 + dice.under(40) as u32, 1 + dice.under(40) as u32);
         let mut out = Pixmap::new(w, h).unwrap();
         let solid = dice.under(2) == 0;
+        // Some have empty parts, as a cut-out picture does.
+        let holes = dice.under(3) * 45;
         for pixel in out.data_mut().chunks_exact_mut(4) {
-            let alpha = if solid { 255 } else { dice.under(256) };
+            let alpha = match (dice.under(100) < holes, solid) {
+                (true, _) => 0,
+                (false, true) => 255,
+                (false, false) => dice.under(256),
+            };
             for value in &mut pixel[..3] {
                 *value = dice.under(alpha + 1) as u8;
             }
