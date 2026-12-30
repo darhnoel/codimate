@@ -66,14 +66,25 @@ pub fn rasterize_scaled(frame: &RenderFrame, pixel_scale: f32) -> Bitmap {
 }
 
 fn rasterize_commands(viewport: Viewport, commands: &[RenderCommand], pixel_scale: f32) -> Bitmap {
-    use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect as SkRect, Transform};
+    let mut canvas = new_canvas(viewport, pixel_scale);
+    paint(&mut canvas, commands, pixel_scale);
+    bitmap_of(&canvas)
+}
 
+/// A frame with nothing on it: opaque black.
+pub(crate) fn new_canvas(viewport: Viewport, pixel_scale: f32) -> tiny_skia::Pixmap {
     let width = (viewport.width * pixel_scale).round().max(1.0) as u32;
     let height = (viewport.height * pixel_scale).round().max(1.0) as u32;
-    let transform = Transform::from_scale(pixel_scale, pixel_scale);
+    let mut pixmap = tiny_skia::Pixmap::new(width, height).expect("viewport is at least 1x1");
+    pixmap.fill(tiny_skia::Color::from_rgba8(0, 0, 0, 255));
+    pixmap
+}
 
-    let mut pixmap = Pixmap::new(width, height).expect("viewport is at least 1x1");
-    pixmap.fill(tiny_skia::Color::from_rgba8(0, 0, 0, 255)); // opaque black background
+/// Paints commands over what is there, in order.
+pub(crate) fn paint(pixmap: &mut tiny_skia::Pixmap, commands: &[RenderCommand], pixel_scale: f32) {
+    use tiny_skia::{FillRule, Paint, PathBuilder, Rect as SkRect, Transform};
+
+    let transform = Transform::from_scale(pixel_scale, pixel_scale);
 
     for command in commands.iter().filter(|c| !invisible(c)) {
         // AA on (tiny-skia default, made explicit).
@@ -104,6 +115,9 @@ fn rasterize_commands(viewport: Viewport, commands: &[RenderCommand], pixel_scal
                     let placed = transform.pre_concat(tiny_skia::Transform::from_row(
                         affine[0], affine[1], affine[2], affine[3], affine[4], affine[5],
                     ));
+                    if crate::picture::draw_straight(pixmap, view, *opacity, placed) {
+                        continue;
+                    }
                     pixmap.draw_pixmap(
                         0,
                         0,
@@ -141,7 +155,7 @@ fn rasterize_commands(viewport: Viewport, commands: &[RenderCommand], pixel_scal
                 stroke_color,
             } => {
                 render_path(
-                    &mut pixmap,
+                    pixmap,
                     &mut paint,
                     &Path {
                         segments: segments.clone(),
@@ -167,7 +181,7 @@ fn rasterize_commands(viewport: Viewport, commands: &[RenderCommand], pixel_scal
                 // For a uniform scale, scaling the inputs is equivalent —
                 // and without it, text ignores `pixel_scale` entirely.
                 render_text(
-                    &mut pixmap,
+                    pixmap,
                     (*x * pixel_scale, *y * pixel_scale),
                     text,
                     *font_size * pixel_scale,
@@ -178,15 +192,26 @@ fn rasterize_commands(viewport: Viewport, commands: &[RenderCommand], pixel_scal
             }
         }
     }
+}
 
-    // tiny-skia stores premultiplied alpha; demultiply back to straight RGBA8.
+/// tiny-skia stores premultiplied alpha; this is straight RGBA8.
+pub(crate) fn bitmap_of(pixmap: &tiny_skia::Pixmap) -> Bitmap {
+    let (width, height) = (pixmap.width(), pixmap.height());
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-    for px in pixmap.pixels() {
-        let c = px.demultiply();
-        rgba.push(c.red());
-        rgba.push(c.green());
-        rgba.push(c.blue());
-        rgba.push(c.alpha());
+    // A solid pixel is the same either way, and most rows are all solid.
+    for (row, bytes) in pixmap
+        .pixels()
+        .chunks_exact(width as usize)
+        .zip(pixmap.data().chunks_exact(width as usize * 4))
+    {
+        if bytes.chunks_exact(4).fold(255, |all, px| all & px[3]) == 255 {
+            rgba.extend_from_slice(bytes);
+            continue;
+        }
+        for px in row {
+            let c = px.demultiply();
+            rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+        }
     }
 
     Bitmap {

@@ -1,7 +1,7 @@
 use crate::{sample_render_frame, ExportConfig, ExportError, FrameTimes};
 use codimate_animation::Playable;
 use codimate_layout::Viewport;
-use codimate_render::{rasterize, rasterize_scaled, RenderFrame};
+use codimate_render::{rasterize, Backdrop, Bitmap, RenderFrame};
 use rayon::prelude::*;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -44,6 +44,13 @@ pub fn write_raw_frames(
 fn encoder_binary() -> std::ffi::OsString {
     std::env::var_os("CODIMATE_FFMPEG").unwrap_or_else(|| "ffmpeg".into())
 }
+
+/// How the colours are stored, and the label that says so. Left to itself
+/// ffmpeg stores them the way of standard-definition television and leaves the
+/// video unlabelled; players take an unlabelled HD video for BT.709, and a
+/// pure red comes out as (255, 24, 0).
+const COLOURS: &str = "scale=out_color_matrix=bt709:out_range=tv,\
+                       setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
 
 /// Encode a playable to mp4 via ffmpeg subprocess.
 ///
@@ -104,17 +111,21 @@ pub fn export_mp4(
         .arg("-i")
         .arg("-");
 
+    let mut filter = COLOURS.to_owned();
     if let Some(output_viewport) = config.output_viewport {
         let render_viewport = Viewport::new(
             config.viewport.width * pixel_scale,
             config.viewport.height * pixel_scale,
         );
-        command
-            .arg("-vf")
-            .arg(scale_pad_filter(render_viewport, output_viewport));
+        filter = format!(
+            "{},{filter}",
+            scale_pad_filter(render_viewport, output_viewport)
+        );
     }
 
     command
+        .arg("-vf")
+        .arg(filter)
         .arg("-c:v")
         .arg("libx264")
         .arg("-crf")
@@ -166,42 +177,55 @@ fn write_frames(
     // This is sound for the reason the whole engine is built on: `f(t) -> Scene`
     // is pure (ADR 0008, Invariant 1), so no frame can observe another. The only
     // state any of them share is the formula glyph cache, which is already a
-    // Mutex, and the font registry, which is immutable.
+    // Mutex, the font registry, which is immutable, and the backdrop, which
+    // changes how fast a frame is painted and not one pixel of it.
     //
     // Work is taken a batch at a time rather than all at once. Holding every
     // bitmap would be `frames * width * height * 4` — for a two-minute 1080p
-    // render, tens of gigabytes. A batch bounds it at `BATCH * frame`, about
-    // 66 MB at 1080p, which is the price of the parallelism and is paid back
+    // render, tens of gigabytes. A batch is `BATCH * frame`, about 66 MB at
+    // 1080p, and at most three are held: one being drawn, one waiting and one
+    // being written. That is the price of the parallelism and is paid back
     // several times over in wall time.
     const BATCH: usize = 8;
 
     let mut times = FrameTimes::new(playable.duration(), config.fps);
-    let mut batch: Vec<f32> = Vec::with_capacity(BATCH);
+    let backdrop = Backdrop::new();
 
-    loop {
-        batch.clear();
-        batch.extend(times.by_ref().take(BATCH));
-        if batch.is_empty() {
-            break;
+    // ffmpeg takes a batch about as slowly as one is drawn, so it is handed
+    // over from another thread while the next is drawn.
+    std::thread::scope(|scope| {
+        let (ready, waiting) = std::sync::mpsc::sync_channel::<Vec<Bitmap>>(1);
+        let writer = scope.spawn(move || {
+            for bitmap in waiting.iter().flatten() {
+                (&*stdin).write_all(&bitmap.rgba)?;
+            }
+            Ok(())
+        });
+
+        loop {
+            let batch: Vec<f32> = times.by_ref().take(BATCH).collect();
+            if batch.is_empty() {
+                break;
+            }
+            let bitmaps = batch
+                .par_iter()
+                .map(|at| {
+                    let frame = sample_render_frame(playable, config, *at);
+                    backdrop.rasterize(frame, pixel_scale)
+                })
+                .collect();
+            // The writer has stopped, and says why below.
+            if ready.send(bitmaps).is_err() {
+                break;
+            }
         }
 
-        let bitmaps: Vec<_> = batch
-            .par_iter()
-            .map(|at| {
-                let frame = sample_render_frame(playable, config, *at);
-                if pixel_scale > 1.0 {
-                    rasterize_scaled(&frame, pixel_scale)
-                } else {
-                    rasterize(&frame)
-                }
-            })
-            .collect();
-
-        for bitmap in &bitmaps {
-            (&*stdin).write_all(&bitmap.rgba).map_err(ExportError::Io)?;
+        drop(ready);
+        match writer.join() {
+            Ok(written) => written.map_err(ExportError::Io),
+            Err(panic) => std::panic::resume_unwind(panic),
         }
-    }
-    Ok(())
+    })
 }
 
 /// Whether `path` is a container that keeps its index at the end unless told

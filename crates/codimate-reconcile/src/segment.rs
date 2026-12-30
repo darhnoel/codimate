@@ -1,5 +1,6 @@
 //! The diff — motion is implied by identity.
 
+use crate::joints::{chain, through, Turn};
 use crate::{
     character_art, clocks, ease_in_out, fit_scale, fitted_box, flatten, formula_glyphs,
     image_pixels, map_path, motion_path, parse_color, pivot_of, svg_art, trim, tween, AnchorKind,
@@ -384,19 +385,17 @@ fn character_primitives(
         let geometry = Animated::new(move |t| {
             let fit = from_fit + (to_fit - from_fit) * t;
             let scale = scale.resolve(t);
+            let turns = chain(&joints, |name| {
+                let angle = |pose: &CharacterPose| pose.joints.get(name).copied().unwrap_or(0.0);
+                let (a, b) = (angle(&from_pose), angle(&to_pose));
+                a + (b - a) * t
+            });
+            let whole = Turn::new(
+                character_pivot(art_size, fit, scale, pivot),
+                rotation.resolve(t),
+            );
             map_path(&path, |point| {
-                character_point(
-                    point,
-                    &joints,
-                    &from_pose,
-                    &to_pose,
-                    t,
-                    fit,
-                    scale,
-                    rotation.resolve(t),
-                    art_size,
-                    pivot,
-                )
+                character_point(point, &turns, fit, scale, &whole)
             })
         });
 
@@ -450,25 +449,9 @@ fn character_fill(pose: &CharacterPose, path: &CharacterPath) -> Option<Color> {
     }
 }
 
-fn character_point(
-    point: Vec2,
-    joints: &[(String, Vec2)],
-    from: &CharacterPose,
-    to: &CharacterPose,
-    t: f32,
-    fit: f32,
-    scale: Vec2,
-    rotation: f32,
-    art_size: (f32, f32),
-    pivot: AnchorKind,
-) -> Vec2 {
-    let point = rotate_through_joints(point, joints, from, to, t);
-    let point = Vec2::new(point.x * fit * scale.x, point.y * fit * scale.y);
-    rotate_around(
-        point,
-        character_pivot(art_size, fit, scale, pivot),
-        rotation,
-    )
+fn character_point(point: Vec2, turns: &[Turn], fit: f32, scale: Vec2, whole: &Turn) -> Vec2 {
+    let point = through(turns, point);
+    whole.apply(Vec2::new(point.x * fit * scale.x, point.y * fit * scale.y))
 }
 
 fn character_pivot(size: (f32, f32), fit: f32, scale: Vec2, pivot: AnchorKind) -> Vec2 {
@@ -480,40 +463,6 @@ fn character_pivot(size: (f32, f32), fit: f32, scale: Vec2, pivot: AnchorKind) -
         AnchorKind::Left => Vec2::new(-w / 2.0, 0.0),
         AnchorKind::Right => Vec2::new(w / 2.0, 0.0),
     }
-}
-
-fn rotate_through_joints(
-    point: Vec2,
-    joints: &[(String, Vec2)],
-    from: &CharacterPose,
-    to: &CharacterPose,
-    t: f32,
-) -> Vec2 {
-    fn apply_prefix(
-        mut point: Vec2,
-        joints: &[(String, Vec2)],
-        count: usize,
-        from: &CharacterPose,
-        to: &CharacterPose,
-        t: f32,
-    ) -> Vec2 {
-        for index in 0..count {
-            let (name, pivot) = &joints[index];
-            let pivot = apply_prefix(*pivot, joints, index, from, to, t);
-            let a = from.joints.get(name).copied().unwrap_or(0.0);
-            let b = to.joints.get(name).copied().unwrap_or(0.0);
-            point = rotate_around(point, pivot, a + (b - a) * t);
-        }
-        point
-    }
-    apply_prefix(point, joints, joints.len(), from, to, t)
-}
-
-fn rotate_around(point: Vec2, pivot: Vec2, degrees: f32) -> Vec2 {
-    let angle = degrees.to_radians();
-    let (sin, cos) = angle.sin_cos();
-    let (x, y) = (point.x - pivot.x, point.y - pivot.y);
-    Vec2::new(pivot.x + x * cos - y * sin, pivot.y + x * sin + y * cos)
 }
 
 /// One segment's Scene: every Item that exists in `before` or `after`, tweened.
@@ -592,52 +541,10 @@ mod character_tests {
     use super::*;
 
     #[test]
-    fn parent_joint_rotation_carries_a_child_before_its_own_turn() {
-        let joints = [
-            ("body".into(), Vec2::new(0.0, 0.0)),
-            ("arm".into(), Vec2::new(2.0, 0.0)),
-        ];
-        let from = CharacterPose::default();
-        let to = CharacterPose {
-            expression: None,
-            expression_transition: None,
-            theme: None,
-            joints: [("body".into(), 90.0), ("arm".into(), 90.0)]
-                .into_iter()
-                .collect(),
-        };
-        let point = rotate_through_joints(Vec2::new(3.0, 0.0), &joints, &from, &to, 1.0);
-        assert!((point.x + 1.0).abs() < 1e-5, "{point:?}");
-        assert!((point.y - 2.0).abs() < 1e-5, "{point:?}");
-    }
-
-    #[test]
     fn root_scaling_preserves_offsets_between_character_parts() {
-        let pose = CharacterPose::default();
-        let left = character_point(
-            Vec2::new(-0.4, 0.2),
-            &[],
-            &pose,
-            &pose,
-            0.0,
-            100.0,
-            Vec2::new(1.0, 1.0),
-            0.0,
-            (1.0, 1.0),
-            AnchorKind::Center,
-        );
-        let right = character_point(
-            Vec2::new(0.4, 0.2),
-            &[],
-            &pose,
-            &pose,
-            0.0,
-            100.0,
-            Vec2::new(1.0, 1.0),
-            0.0,
-            (1.0, 1.0),
-            AnchorKind::Center,
-        );
-        assert!((right.x - left.x - 80.0).abs() < 1e-5);
+        let whole = Turn::new(Vec2::new(0.0, 0.0), 0.0);
+        let place =
+            |x: f32| character_point(Vec2::new(x, 0.2), &[], 100.0, Vec2::new(1.0, 1.0), &whole);
+        assert!((place(0.4).x - place(-0.4).x - 80.0).abs() < 1e-5);
     }
 }

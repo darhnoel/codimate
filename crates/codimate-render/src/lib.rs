@@ -9,8 +9,11 @@
 //! A future GPU/Skia backend is a new adapter alongside [`raster`], behind the
 //! same [`Renderer`] seam. Everything is re-exported flat.
 
+pub mod backdrop;
 pub mod command;
+mod picture;
 pub mod raster;
 
+pub use backdrop::*;
 pub use command::*;
 pub use raster::*;

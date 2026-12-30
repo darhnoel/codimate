@@ -43,6 +43,8 @@ pub use media::*;
 
 mod segment;
 
+mod joints;
+
 pub use segment::*;
 
 mod camera;
